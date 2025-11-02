@@ -1,10 +1,10 @@
 'use client';
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useLayoutEffect } from 'react';
 import { Document, Page } from 'react-pdf';
 import { useDocStore } from '@/lib/store/docStore';
+import '@/lib/pdfWorker';
 import { ReactSketchCanvas } from 'react-sketch-canvas';
 import { Button } from '@/components/ui/button';
-import '@/lib/pdfWorker';
 
 export default function PDFAnnotator() {
 	const doc = useDocStore((s) =>
@@ -19,34 +19,55 @@ export default function PDFAnnotator() {
 	const [currentPage, setCurrentPage] = useState(1);
 	const [dragStart, setDragStart] = useState(null);
 	const [tempRect, setTempRect] = useState(null);
-	const [pendingComment, setPendingComment] = useState(null); // { pageNumber, x,y }
-	const canvasRefs = useRef({}); // page => ref
+	const [pendingComment, setPendingComment] = useState(null);
+	const canvasRefs = useRef({});
+	const [scale, setScale] = useState(1);
+	const NATURAL_WIDTH = 816; // default PDF page width at scale=1 (approx Letter)
 
+	const containerRef = useRef(null);
 	const file = doc?.file;
 
-	const onDocumentLoad = ({ numPages }) => setNumPages(numPages);
+	useLayoutEffect(() => {
+		// Resize observer to make PDF responsive
+		const el = containerRef.current;
+		if (!el) return;
 
-	const pageWrapperRef = useRef(null);
+		const update = () => {
+			const available = el.clientWidth;
+			// compute scale so page fits width
+			const nextScale =
+				available > 0 ? Math.min(available / NATURAL_WIDTH, 1.4) : 1;
+			setScale((prev) =>
+				Math.abs(prev - nextScale) < 0.005 ? prev : nextScale
+			);
+		};
+
+		update();
+		const ro = new ResizeObserver(update);
+		ro.observe(el);
+		window.addEventListener('orientationchange', update);
+		window.addEventListener('resize', update);
+
+		return () => {
+			ro.disconnect();
+			window.removeEventListener('orientationchange', update);
+			window.removeEventListener('resize', update);
+		};
+	}, []);
+
+	const onDocumentLoad = ({ numPages }) => setNumPages(numPages);
 
 	const percentRect = (rect, container) => {
 		const { width, height, left, top } = rect;
 		const cw = container.offsetWidth;
 		const ch = container.offsetHeight;
-		return {
-			x: left / cw,
-			y: top / ch,
-			w: width / cw,
-			h: height / ch,
-		};
+		return { x: left / cw, y: top / ch, w: width / cw, h: height / ch };
 	};
 
 	const startHighlight = (e) => {
 		if (toolMode !== 'highlight') return;
 		const box = e.currentTarget.getBoundingClientRect();
-		setDragStart({
-			x: e.clientX - box.left,
-			y: e.clientY - box.top,
-		});
+		setDragStart({ x: e.clientX - box.left, y: e.clientY - box.top });
 	};
 
 	const moveHighlight = (e) => {
@@ -64,21 +85,12 @@ export default function PDFAnnotator() {
 	};
 
 	const endHighlight = (e, pageNumber) => {
-		if (!dragStart || toolMode !== 'highlight') return;
+		if (!dragStart || toolMode !== 'highlight' || !tempRect) return;
 		const container = e.currentTarget;
-		const normalized = percentRect(
-			{
-				left: tempRect.left,
-				top: tempRect.top,
-				width: tempRect.width,
-				height: tempRect.height,
-			},
-			container
-		);
 		addAnnotation(doc.id, {
 			type: 'highlight',
 			pageNumber,
-			rect: normalized,
+			rect: percentRect(tempRect, container),
 		});
 		setDragStart(null);
 		setTempRect(null);
@@ -89,22 +101,16 @@ export default function PDFAnnotator() {
 		const ref = canvasRefs.current[pageNumber];
 		if (!ref) return;
 		const paths = await ref.exportPaths();
-		addAnnotation(doc.id, {
-			type: 'drawing',
-			pageNumber,
-			paths,
-		});
-		// Clear canvas after capturing
+		addAnnotation(doc.id, { type: 'drawing', pageNumber, paths });
 		ref.resetCanvas();
 	};
 
 	const handlePageClick = (e, pageNumber) => {
-		if (toolMode === 'comment') {
-			const box = e.currentTarget.getBoundingClientRect();
-			const x = (e.clientX - box.left) / box.width;
-			const y = (e.clientY - box.top) / box.height;
-			setPendingComment({ pageNumber, x, y, text: '' });
-		}
+		if (toolMode !== 'comment') return;
+		const box = e.currentTarget.getBoundingClientRect();
+		const x = (e.clientX - box.left) / box.width;
+		const y = (e.clientY - box.top) / box.height;
+		setPendingComment({ pageNumber, x, y, text: '' });
 	};
 
 	const saveComment = () => {
@@ -130,68 +136,71 @@ export default function PDFAnnotator() {
 
 	return (
 		<div className="w-full h-full flex flex-col">
-			<div className="flex items-center justify-between px-3 py-2 border-b text-xs gap-4">
-				<div className="flex gap-2">
+			{/* Toolbar */}
+			<div className="flex flex-col md:flex-row md:items-center md:justify-between px-3 py-3 border-b text-xs gap-4">
+				<div className="flex flex-row md:flex-wrap gap-2">
 					{['select', 'highlight', 'draw', 'comment'].map((m) => (
 						<Button
 							key={m}
 							variant={toolMode === m ? 'default' : 'outline'}
 							size="sm"
 							onClick={() => setToolMode(m)}
-							className="capitalize"
+							className="capitalize w-full md:w-auto"
 						>
 							{m}
 						</Button>
 					))}
 				</div>
-				<div className="flex items-center gap-2">
-					<Button
-						size="sm"
-						variant="outline"
-						disabled={currentPage <= 1}
-						onClick={() =>
-							setCurrentPage((p) => Math.max(1, p - 1))
-						}
-					>
-						Prev
-					</Button>
-					<span className="text-xs">
+				<div className="flex flex-col md:flex-row items-center gap-2 w-full md:w-auto justify-center">
+					<div className="flex gap-2 w-full md:w-auto justify-center">
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={currentPage <= 1}
+							onClick={() =>
+								setCurrentPage((p) => Math.max(1, p - 1))
+							}
+							className="w-full md:w-auto"
+						>
+							Prev
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={!numPages || currentPage >= numPages}
+							onClick={() =>
+								setCurrentPage((p) => Math.min(numPages, p + 1))
+							}
+							className="w-full md:w-auto"
+						>
+							Next
+						</Button>
+					</div>
+					<span className="text-xs whitespace-nowrap text-center w-full md:w-auto">
 						Page {currentPage} of {numPages || '?'}
 					</span>
-					<Button
-						size="sm"
-						variant="outline"
-						disabled={!numPages || currentPage >= numPages}
-						onClick={() =>
-							setCurrentPage((p) => Math.min(numPages, p + 1))
-						}
-					>
-						Next
-					</Button>
 				</div>
 			</div>
-
+			{/* Viewer */}
 			<div
-				ref={pageWrapperRef}
-				className="flex-1 overflow-auto p-4 flex justify-center"
+				ref={containerRef}
+				className="flex-1 overflow-auto p-2 md:p-4 flex justify-center"
+				style={{ minWidth: 0 }}
 			>
-				<div className="relative">
+				<div className="relative w-full max-w-[1100px]">
 					<Document
 						file={file}
 						onLoadSuccess={onDocumentLoad}
 						onLoadError={(err) => console.error(err)}
-						className="[&_.react-pdf__Page]:mb-4"
 					>
 						<Page
 							pageNumber={currentPage}
-							width={800}
+							scale={scale}
 							renderAnnotationLayer
 							renderTextLayer
 							className="relative"
 						/>
 					</Document>
-
-					{/* Overlays for current page */}
 					<PageOverlay
 						pageNumber={currentPage}
 						docId={doc.id}
@@ -214,7 +223,7 @@ export default function PDFAnnotator() {
 					{pendingComment &&
 						pendingComment.pageNumber === currentPage && (
 							<div
-								className="absolute z-30 bg-white dark:bg-neutral-800 border rounded shadow p-2 flex flex-col gap-2"
+								className="absolute z-30 bg-white border rounded shadow p-2 flex flex-col gap-2"
 								style={{
 									left: `${pendingComment.x * 100}%`,
 									top: `${pendingComment.y * 100}%`,
@@ -225,7 +234,7 @@ export default function PDFAnnotator() {
 								<textarea
 									autoFocus
 									rows={3}
-									className="w-full text-xs border rounded p-1 bg-transparent"
+									className="w-full text-xs border rounded p-1 bg-white"
 									value={pendingComment.text}
 									onChange={(e) =>
 										setPendingComment((pc) => ({
@@ -236,18 +245,16 @@ export default function PDFAnnotator() {
 									placeholder="Comment..."
 								/>
 								<div className="flex justify-end gap-2">
-									<button
+									<Button
+										size="sm"
+										variant="outline"
 										onClick={() => setPendingComment(null)}
-										className="text-xs px-2 py-1 border rounded"
 									>
 										Cancel
-									</button>
-									<button
-										onClick={saveComment}
-										className="text-xs px-2 py-1 border rounded bg-neutral-200 dark:bg-neutral-700"
-									>
+									</Button>
+									<Button size="sm" onClick={saveComment}>
 										Save
-									</button>
+									</Button>
 								</div>
 							</div>
 						)}
@@ -259,7 +266,6 @@ export default function PDFAnnotator() {
 
 function PageOverlay({
 	pageNumber,
-	docId,
 	toolMode,
 	onStart,
 	onMove,
@@ -289,7 +295,6 @@ function PageOverlay({
 						: 'default',
 			}}
 		>
-			{/* Drawing canvas */}
 			{isDraw && (
 				<ReactSketchCanvas
 					ref={(ref) => {
@@ -298,12 +303,10 @@ function PageOverlay({
 					className="absolute inset-0 z-20"
 					strokeWidth={2}
 					strokeColor="#f59e0b"
-					onStroke={null}
 					onStrokeEnd={() => onStrokeEnd(pageNumber)}
 				/>
 			)}
 
-			{/* Temporary highlight rectangle */}
 			{tempRect && toolMode === 'highlight' && (
 				<div
 					className="absolute z-10 bg-yellow-300/40 border border-yellow-400"
@@ -316,11 +319,8 @@ function PageOverlay({
 				/>
 			)}
 
-			{/* Stored highlights */}
 			{annotations
-				.filter(
-					(a) => a.type === 'highlight' && a.pageNumber === pageNumber
-				)
+				.filter((a) => a.type === 'highlight')
 				.map((a) => (
 					<div
 						key={a.id}
@@ -334,7 +334,6 @@ function PageOverlay({
 					/>
 				))}
 
-			{/* Comment pins */}
 			{comments.map((c) => (
 				<div
 					key={c.id}

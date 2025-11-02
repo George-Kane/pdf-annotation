@@ -140,10 +140,21 @@ body > div {
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+	* {
+		@apply border-border outline-ring/50;
 	}
-  body {
-    @apply bg-background text-foreground;
+	body {
+		@apply bg-background text-foreground;
 	}
+}
+
+/* PDF responsiveness */
+.react-pdf__Page {
+	width: 100% !important;
+}
+.react-pdf__Page canvas {
+	width: 100% !important;
+	height: auto !important;
+	max-width: 100%;
+	display: block;
 }
