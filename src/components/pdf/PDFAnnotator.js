@@ -1,15 +1,10 @@
 'use client';
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useState } from 'react';
 import { Document, Page } from 'react-pdf';
 import { useDocStore } from '@/lib/store/docStore';
 import { ReactSketchCanvas } from 'react-sketch-canvas';
 import { Button } from '@/components/ui/button';
-import { pdfjs } from 'react-pdf';
-
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-	'pdfjs-dist/build/pdf.worker.min.mjs',
-	import.meta.url
-).toString();
+import '@/lib/pdfWorker';
 
 export default function PDFAnnotator() {
 	const doc = useDocStore((s) =>
